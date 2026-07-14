@@ -1,0 +1,2 @@
+timestamp,hostname,operating_system,cpu_usage_percent,memory_percent,disk_read_bytes,disk_write_bytes,network_bytes_sent,network_bytes_received,network_errors_in,network_errors_out
+2026-07-14T21:27:42.280124+00:00,CACSVML-L3V0J0M26D,macOS-26.5.1-arm64-arm-64bit-Mach-O,7.9,49.1,74198265856,35850788864,169064448,558168064,0,0
