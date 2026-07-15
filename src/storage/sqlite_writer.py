@@ -66,11 +66,11 @@ class SQLiteWriter:
                 hostname,
                 operating_system,
 
-                cpu_json,
-                memory_json,
-                disk_json,
-                network_json,
-                hardware_json,
+                cpu,
+                memory,
+                disk,
+                network,
+                hardware,
 
                 collector_version
             )

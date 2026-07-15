@@ -1,3 +1,5 @@
+DATABASE_SCHEMA_VERSION = "1.0"
+
 TELEMETRY_TABLE = """
 CREATE TABLE IF NOT EXISTS telemetry (
 
@@ -10,15 +12,15 @@ CREATE TABLE IF NOT EXISTS telemetry (
     operating_system TEXT NOT NULL,
 
 
-    cpu_json TEXT,
+    cpu TEXT,
 
-    memory_json TEXT,
+    memory TEXT,
 
-    disk_json TEXT,
+    disk TEXT,
 
-    network_json TEXT,
+    network TEXT,
 
-    hardware_json TEXT,
+    hardware TEXT,
 
 
     collector_version TEXT,
