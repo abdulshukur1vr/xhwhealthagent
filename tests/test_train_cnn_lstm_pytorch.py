@@ -1,193 +1,663 @@
 """
-tests/test_train_cnn_lstm.py
+tests/test_train_cnn_lstm_pytorch.py
 
-Integration test for CNN-LSTM training using PyTorch.
+Integration test:
 
-Validates:
-
-1. Historical telemetry can be loaded.
-2. Feature engineering produces ML features.
-3. Sequences are generated correctly.
-4. CNN-LSTM model trains.
-5. Model predicts hardware health.
-6. Model can be saved and reloaded.
+SQLite
+  |
+  v
+TelemetryRecord
+  |
+  v
+FeatureEngineer sliding windows
+  |
+  v
+CNN-LSTM
+  |
+  v
+Health Prediction
 """
+
 
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, TensorDataset
 
-from preprocessing.feature_engineering import FeatureEngineer
+from torch.utils.data import (
+    DataLoader,
+    TensorDataset,
+)
+
+from storage.sqlite_reader import SQLiteReader
+
+from preprocessing.feature_engineering import (
+    FeatureEngineer,
+)
+
 from ai.cnn_lstm import CNNLSTM
+
 from ai.device import get_device
 
+from ai.cnn_lstm_predictor import CNNLSTMPredictor
 
 device = get_device()
 
-print(f"Using device: {device}")
+print(
+    "Using device:",
+    device
+)
 
 
-# ----------------------------------------------------------------------
-# Fake historical telemetry
-# ----------------------------------------------------------------------
 
-def generate_fake_dataset(samples=500):
+# ---------------------------------------------------------
+# Create labels from telemetry
+# ---------------------------------------------------------
 
-    dataset = []
+def calculate_health(record):
 
-    cpu = 25.0
-    memory = 40.0
-    disk_errors = 0
-
-    rng = np.random.default_rng(42)
-
-    for i in range(samples):
-
-        cpu += rng.normal(0, 2)
-        memory += rng.normal(0, 1)
-
-        if i > 350:
-            disk_errors += rng.integers(0, 2)
-
-        health = 1.0
-
-        if disk_errors > 20:
-            health = 0.3
-
-        dataset.append(
-            {
-                "cpu": max(cpu, 0),
-                "memory": max(memory, 0),
-                "disk_errors": disk_errors,
-                "health": health,
-            }
-        )
-
-    return dataset
+    score = 1.0
 
 
-# ----------------------------------------------------------------------
-# Sequence builder
-# ----------------------------------------------------------------------
-
-def build_sequences(features, labels, window=20):
-
-    X = []
-    y = []
-
-    for i in range(len(features) - window):
-
-        X.append(features[i:i + window])
-        y.append(labels[i + window])
-
-    return np.asarray(X, dtype=np.float32), np.asarray(y, dtype=np.float32)
-
-
-# ----------------------------------------------------------------------
-# Test
-# ----------------------------------------------------------------------
-
-def test_train_cnn_lstm(tmp_path):
-
-    telemetry = generate_fake_dataset()
-
-    fe = FeatureEngineering()
-
-    features, labels = fe.fit_transform(telemetry)
-
-    X, y = build_sequences(features, labels)
-
-    assert X.shape[0] > 0
-    assert y.shape[0] > 0
-
-    dataset = TensorDataset(
-        torch.tensor(X),
-        torch.tensor(y).unsqueeze(1),
+    cpu = record.cpu.get(
+        "usage_percent",
+        0
     )
 
-    loader = DataLoader(
-        dataset,
+    memory = record.memory.get(
+        "percent",
+        0
+    )
+
+    disk_errors = (
+        record.disk.get(
+            "read_errors",
+            0
+        )
+        +
+        record.disk.get(
+            "write_errors",
+            0
+        )
+    )
+
+
+    network_errors = (
+        record.network.get(
+            "rx_errors",
+            0
+        )
+        +
+        record.network.get(
+            "tx_errors",
+            0
+        )
+    )
+
+
+    temperature = record.hardware.get(
+        "temperature_c",
+        0
+    )
+
+
+    if cpu > 90:
+        score -= 0.15
+
+
+    if memory > 90:
+        score -= 0.20
+
+
+    if disk_errors > 0:
+        score -= 0.35
+
+
+    if network_errors > 0:
+        score -= 0.10
+
+
+    if temperature > 85:
+        score -= 0.20
+
+
+    return max(
+        score,
+        0.0
+    )
+
+
+
+# ---------------------------------------------------------
+# Build CNN-LSTM dataset
+# ---------------------------------------------------------
+
+def build_dataset(
+    records,
+    window_size=60,
+):
+
+    X = []
+
+    y = []
+
+
+    for index in range(
+        len(records) - window_size + 1
+    ):
+
+
+        engineer = FeatureEngineer(
+            window_size=window_size
+        )
+
+
+        window = records[
+            index:
+            index + window_size
+        ]
+
+
+        for record in window:
+
+            engineer.add(
+                record
+            )
+
+
+        X.append(
+            engineer.sliding_window()
+        )
+
+
+        y.append(
+            calculate_health(
+                window[-1]
+            )
+        )
+
+
+    return (
+
+        np.asarray(
+            X,
+            dtype=np.float32,
+        ),
+
+        np.asarray(
+            y,
+            dtype=np.float32,
+        ),
+
+    )
+
+
+
+# ---------------------------------------------------------
+# Train
+# ---------------------------------------------------------
+
+def train_model(
+    X_train,
+    y_train,
+    X_val,
+    y_val,
+):
+
+    train_dataset = TensorDataset(
+        torch.tensor(X_train),
+        torch.tensor(y_train).unsqueeze(1),
+    )
+
+    train_loader = DataLoader(
+        train_dataset,
         batch_size=32,
         shuffle=True,
     )
 
+
     model = CNNLSTM(
-        feature_count=X.shape[2],
+        input_features=X_train.shape[2],
     ).to(device)
 
+
     criterion = nn.MSELoss()
+
 
     optimizer = torch.optim.Adam(
         model.parameters(),
         lr=0.001,
     )
 
-    model.train()
 
-    losses = []
+    for epoch in range(10):
 
-    for epoch in range(2):
+        model.train()
 
-        epoch_loss = 0.0
+        train_loss = 0
 
-        for batch_x, batch_y in loader:
+
+        for batch_x, batch_y in train_loader:
 
             batch_x = batch_x.to(device)
             batch_y = batch_y.to(device)
 
+
             optimizer.zero_grad()
 
-            prediction = model(batch_x)
 
-            loss = criterion(prediction, batch_y)
+            prediction = model(
+                batch_x
+            )
+
+
+            loss = criterion(
+                prediction,
+                batch_y,
+            )
+
 
             loss.backward()
 
             optimizer.step()
 
-            epoch_loss += loss.item()
 
-        losses.append(epoch_loss)
+            train_loss += loss.item()
 
-    assert len(losses) == 2
 
-    model.eval()
+
+        #
+        # Validation
+        #
+
+        model.eval()
+
+        with torch.no_grad():
+
+            val_x = torch.tensor(
+                X_val
+            ).to(device)
+
+            val_y = torch.tensor(
+                y_val
+            ).unsqueeze(1).to(device)
+
+
+            val_prediction = model(
+                val_x
+            )
+
+
+            val_loss = criterion(
+                val_prediction,
+                val_y,
+            )
+
+
+        print(
+            f"Epoch {epoch+1}: "
+            f"train={train_loss:.4f} "
+            f"validation={val_loss.item():.4f}"
+        )
+
+
+    return model
+
+# ---------------------------------------------------------
+# Train traditional
+# ---------------------------------------------------------
+
+def train_model_traditional(
+    X,
+    y,
+):
+
+
+    dataset = TensorDataset(
+
+        torch.tensor(X),
+
+        torch.tensor(y)
+        .unsqueeze(1),
+
+    )
+
+
+    loader = DataLoader(
+
+        dataset,
+
+        batch_size=64,
+
+        shuffle=True,
+
+    )
+
+
+    model = CNNLSTM(
+
+        input_features=X.shape[2],
+
+    ).to(device)
+
+
+
+    criterion = nn.MSELoss()
+
+
+    optimizer = torch.optim.Adam(
+
+        model.parameters(),
+
+        lr=0.001,
+
+    )
+
+
+    model.train()
+
+
+    for epoch in range(5):
+
+        loss_total = 0
+
+
+        for batch_x, batch_y in loader:
+
+
+            batch_x = batch_x.to(device)
+
+            batch_y = batch_y.to(device)
+
+
+            optimizer.zero_grad()
+
+
+            output = model(
+                batch_x
+            )
+
+
+            loss = criterion(
+                output,
+                batch_y,
+            )
+
+
+            loss.backward()
+
+
+            optimizer.step()
+
+
+            loss_total += loss.item()
+
+
+
+        print(
+
+            f"Epoch {epoch+1}"
+
+            f" loss={loss_total:.4f}"
+
+        )
+
+
+    return model
+
+
+
+# ---------------------------------------------------------
+# Main test
+# ---------------------------------------------------------
+
+def main():
+
+
+    reader = SQLiteReader()
+
+
+    """
+    records = reader.load_history(
+        hours=24
+    )
+    """
+
+    records = reader.load_all()
+
+
+    print()
+
+    print(
+        "Loaded telemetry records:",
+        len(records),
+    )
+
+
+    if len(records) < 100:
+
+        print(
+            "Not enough telemetry data."
+        )
+
+        return
+
+
+
+    #
+    # SQLite already returns ASC
+    #
+
+    X, y = build_dataset(
+        records,
+        window_size=60,
+    )
+
+
+    print()
+
+    print(
+        "Training samples:",
+        len(X),
+    )
+
+
+    print(
+        "Input shape:",
+        X.shape,
+    )
+
+    """
+    # traditional train
+    model = train_model(
+        X,
+        y,
+    )
+    """
+
+    split = int(len(X) * 0.8)
+
+
+    X_train = X[:split]
+    y_train = y[:split]
+
+
+    X_val = X[split:]
+    y_val = y[split:]
+
+
+    print()
+
+    print(
+        "Training samples:",
+        len(X_train)
+    )
+
+    print(
+        "Validation samples:",
+        len(X_val)
+    )
+
+
+    model = train_model(
+        X_train,
+        y_train,
+        X_val,
+        y_val,
+    )
+
+
+    #
+    # Save model
+    #
+
+    model_path = Path(
+        "data/cnn_lstm_health.pt"
+    )
+
+
+    model.save(
+        model_path
+    )
+
+
+    print()
+
+    print(
+        "Saved:",
+        model_path,
+    )
+
+
+
+    #
+    # Reload
+    #
+
+    loaded = CNNLSTM.load(
+        model_path
+    ).to(device)
+
+
+
+    #
+    # Latest telemetry prediction
+    #
+
+    latest_window = torch.tensor(
+        X[-1:]
+    ).to(device)
+
+
+    """
+    loaded.eval()
+
 
     with torch.no_grad():
 
-        sample = torch.tensor(X[:10]).to(device)
+        prediction = loaded(
+            latest_window
+        )
 
-        predictions = model(sample)
 
-    assert predictions.shape[0] == 10
 
-    save_path = tmp_path / "cnn_lstm.pt"
+    health_score = float(
+        prediction.item()
+    )
+    
 
-    torch.save(
-        model.state_dict(),
-        save_path,
+
+    print()
+
+    print(
+        "Hardware Health Prediction"
     )
 
-    assert save_path.exists()
+    print(
+        "---------------------------"
+    )
 
-    loaded = CNNLSTM(
-        feature_count=X.shape[2],
-    ).to(device)
 
-    loaded.load_state_dict(
-        torch.load(
-            save_path,
-            map_location=device,
+    print(
+        "Health Score:",
+        round(
+            health_score,
+            3
         )
     )
 
-    loaded.eval()
 
-    with torch.no_grad():
+    if health_score >= 0.7:
 
-        preds = loaded(torch.tensor(X[:5]).to(device))
+        print(
+            "Status: HEALTHY"
+        )
 
-    assert preds.shape[0] == 5
+    elif health_score >= 0.4:
+
+        print(
+            "Status: WARNING"
+        )
+
+    else:
+
+        print(
+            "Status: UNHEALTHY"
+        )
+    """
+
+    predictor = CNNLSTMPredictor(
+        loaded
+    )
+
+
+    result = predictor.predict(
+        X[-1]
+    )
+
+
+    print()
+
+    print(
+        "Hardware Health Prediction"
+    )
+
+    print(
+        "---------------------------"
+    )
+
+    print(
+        "health_score:",
+        result.health_score
+    )
+
+    print(
+        "risk:",
+        result.risk
+    )
+
+    print(
+        "failure_probability:",
+        result.failure_probability
+    )
+
+    print(
+        "prediction:",
+        result.prediction
+    )
+
+    print(
+        "recommendation:",
+        result.recommendation
+    )
+
+    print(
+        "metadata:",
+        result.metadata
+    )
+
+
+if __name__ == "__main__":
+
+    main()

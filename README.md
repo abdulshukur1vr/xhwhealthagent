@@ -530,3 +530,241 @@ Next:
 8. Support multiple operating systems.
 9. Make failures isolated and recoverable.
 10. Design for future hardware generations.
+
+
+
+# AI Health Prediction Pipeline
+
+The hardware health analysis pipeline combines telemetry collection, feature engineering, multiple AI models, and a unified health decision layer.
+
+```text
+                         Telemetry
+                             |
+                             v
+                  Feature Engineering
+                             |
+              +--------------+--------------+
+              |                             |
+              v                             v
+      Isolation Forest                 CNN-LSTM
+              |                             |
+              v                             v
+      HealthPrediction              HealthPrediction
+              |                             |
+              +--------------+--------------+
+                             |
+                             v
+                     HealthManager
+                             |
+                             v
+              Final Hardware Health Status
+                             |
+              +--------------+--------------+
+              |                             |
+              v                             v
+           Alerts                     Dashboard
+```
+
+## Pipeline Description
+
+### 1. Telemetry
+
+Hardware collectors gather raw system information:
+
+- CPU usage
+- Memory utilization
+- Disk errors
+- Network errors
+- Temperature
+- Hardware-specific metrics
+
+Telemetry is stored as a standardized `TelemetryRecord` object.
+
+---
+
+### 2. Feature Engineering
+
+Raw telemetry is converted into machine-learning features.
+
+Examples:
+
+```
+CPU usage
+    |
+    +--> average
+    +--> maximum
+    +--> variance
+    +--> trend
+    +--> spike count
+```
+
+Generated features become the input for AI models.
+
+---
+
+### 3. AI Prediction Models
+
+The system supports multiple independent AI models.
+
+## Isolation Forest
+
+Purpose:
+
+- Detect unusual hardware behavior.
+- Identify telemetry patterns outside normal operation.
+
+Input:
+
+```
+Engineered telemetry features
+```
+
+Output:
+
+```
+HealthPrediction
+```
+
+---
+
+## CNN-LSTM
+
+Purpose:
+
+- Learn historical hardware behavior.
+- Detect degradation trends.
+- Predict future health.
+
+Input:
+
+```
+Telemetry sequence window
+
+Example:
+
+60 samples x 5 features
+```
+
+Output:
+
+```
+HealthPrediction
+```
+
+---
+
+### 4. HealthPrediction
+
+All AI models return the same prediction format.
+
+Example:
+
+```json
+{
+    "health_score": 0.92,
+    "risk": "low",
+    "failure_probability": 0.08,
+    "prediction": "Hardware operating normally",
+    "recommendation": "Continue normal monitoring"
+}
+```
+
+This allows new AI models to be added without changing the rest of the system.
+
+---
+
+### 5. HealthManager
+
+The HealthManager combines predictions from all AI models.
+
+Responsibilities:
+
+- Aggregate model results.
+- Compare health scores.
+- Determine overall risk.
+- Produce final hardware health status.
+
+Example:
+
+Input:
+
+```
+CNN-LSTM:
+    health_score = 0.92
+
+Isolation Forest:
+    health_score = 0.75
+```
+
+Output:
+
+```
+Final Health Score:
+0.835
+
+Status:
+HEALTHY
+
+Risk:
+MEDIUM
+```
+
+---
+
+### 6. Final Hardware Health Status
+
+The final health result becomes the central decision point for the system.
+
+Example:
+
+```json
+{
+    "health_score": 0.835,
+    "status": "HEALTHY",
+    "risk": "medium",
+    "prediction": "Minor anomaly detected",
+    "recommendation": "Increase monitoring frequency"
+}
+```
+
+---
+
+### 7. Alerts and Dashboard
+
+The final health status is consumed by operational components.
+
+Possible outputs:
+
+```
+HealthManager
+       |
+       +--> Email Alerts
+       |
+       +--> Webhooks
+       |
+       +--> MQTT
+       |
+       +--> Dashboard
+       |
+       +--> REST API
+```
+
+Examples:
+
+```
+WARNING:
+
+SSD error rate increasing.
+
+Recommended action:
+
+Inspect storage device.
+```
+
+The same health pipeline can support:
+
+- Individual machines
+- Servers
+- Workstations
+- Hardware fleets
+```
