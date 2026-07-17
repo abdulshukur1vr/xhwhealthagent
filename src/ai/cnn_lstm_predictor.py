@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ai.health import HealthPrediction
+from health.health import HealthPrediction
 
 
 
